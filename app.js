@@ -6,10 +6,14 @@ const SUPABASE_KEY = 'sb_publishable_2bNL4X7yVK_MJcsaYSqnjw_Fp5sg9LX';
 const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
 
 // ---- Classement automatique (copié tel quel dans l'appli et dans la fonction serveur) ----
-const STOP = /\b(PAIEMENT|PAIEMT|CARTE|CB|PRLV|PRELEVEMENT|SEPA|VIR|VIREMENT|INST|INSTANTANE|RECU|EMIS|RETRAIT|DAB|FACTURE|ACHAT|FAC|REF|DE|DU|DES|LE|LA|LES|EN|SAS|SARL|SA|EUR)\b/g;
+const STOP = /\b(PAIEMENT|PAIEMENTS|PAIEMT|PSC|CARTE|CB|PRLV|PRLVT|PRELEVEMENT|SEPA|VIR|VIREMENT|INST|INSTANTANE|RECU|EMIS|RETRAIT|DAB|FACTURE|ACHAT|FAC|REF|DE|DU|DES|LE|LA|LES|EN|SAS|SARL|SA|EUR|WWW|COM|FR|PAYLI)\b/g;
 
 function norm(s) {
   return String(s || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+// texte « à plat » : majuscules, sans accents ni ponctuation, entouré d'espaces
+function flat(s) {
+  return ' ' + norm(s).replace(/[^A-Z0-9]+/g, ' ').trim() + ' ';
 }
 
 function merchantKey(label) {
@@ -21,32 +25,80 @@ function merchantKey(label) {
     .trim()
     .split(' ')
     .filter((w) => w.length > 1)
-    .slice(0, 3)
+    .slice(0, 4)
     .join(' ');
 }
 
-// Mots-clés -> nom de catégorie (l'ordre compte : le premier qui correspond gagne)
+// Sous-catégorie <- mots-clés. [nom, signe (1 rentrée, -1 dépense, 0 les deux), mots]. Le premier qui correspond gagne.
 const KEYWORDS = [
-  ['Épargne', ['LIVRET', 'EPARGNE', 'LDDS', 'PEL ', 'CEL ']],
-  ['Logement', ['LOYER', 'TOTALENERGIES', 'TOTAL ENERGIES', 'EDF', 'ENGIE', 'VEOLIA', 'SUEZ', 'SAUR', 'FONCIA', 'CITYA', 'NEXITY', 'OFFICE HLM', 'HABITAT']],
-  ['Abonnements', ['NETFLIX', 'SPOTIFY', 'DEEZER', 'DISNEY', 'CANAL', 'AMAZON PRIME', 'PRIME VIDEO', 'APPLE COM', 'APPLE.COM', 'ITUNES', 'GOOGLE', 'YOUTUBE', 'ORANGE', 'SOSH', 'SFR', 'RED BY', 'BOUYGUES', 'FREE MOBILE', 'FREE TELECOM', 'FREEBOX', 'BASIC FIT', 'FITNESS PARK', 'CHATGPT', 'OPENAI', 'ANTHROPIC', 'CLAUDE AI']],
-  ['Courses', ['LECLERC', 'CARREFOUR', 'INTERMARCHE', 'LIDL', 'AUCHAN', 'SUPER U', 'HYPER U', 'MARCHE U', 'SYSTEME U', 'CASINO', 'FRANPRIX', 'MONOPRIX', 'ALDI', 'NETTO', 'GRAND FRAIS', 'BIOCOOP', 'PICARD', 'BOULANGERIE', 'BOUCHERIE', 'PRIMEUR', 'SPAR', 'VIVAL', 'COCCINELLE', 'MAXI MARCHE']],
-  ['Carburant', ['TOTAL', 'ESSO', 'SHELL', 'AVIA', 'DYNEFF', 'STATION', 'CARBURANT', ' BP ', 'ELF ', 'AGIP', 'AS24', 'IZIVIA', 'IONITY']],
-  ['Santé', ['PHARMACIE', 'PHARMA', 'MEDECIN', 'DOCTEUR', 'DR ', 'LABO', 'LABORATOIRE', 'KINE', 'DENTISTE', 'DENTAIRE', 'OPTIC', 'OPTIQUE', 'HOPITAL', 'CLINIQUE', 'MUTUELLE', 'DOCTOLIB']],
-  ['Loisirs', ['CINEMA', 'MEGARAMA', 'CGR', 'PATHE', 'DECATHLON', 'FNAC', 'CULTURA', 'STEAM', 'PLAYSTATION', 'NINTENDO', 'XBOX', 'RESTAURANT', 'RESTO', 'MCDONALD', 'MC DONALD', 'MCDO', 'BURGER', 'KFC', 'UBER EATS', 'DELIVEROO', 'BRASSERIE', 'PIZZ', 'SUSHI', 'KEBAB', 'BOWLING', 'BAR ']],
-  ['Divers', ['AMAZON', 'AMZN', 'CDISCOUNT', 'ACTION', 'GIFI', 'IKEA', 'LEROY MERLIN', 'CASTORAMA', 'BRICO', 'LA POSTE', 'PAYPAL']]
+  ['Livret & épargne', 0, ['LIVRET', 'EPARGNE', 'LDDS', 'LEP', 'PEL', 'CEL', 'PLAN EPARGNE']],
+  ['Salaire', 1, ['SALAIRE', 'SALAIRES', 'PAIE', 'ACOMPTE SALAIRE']],
+  ['Aides & allocations', 1, ['CAF', 'ALLOCATIONS FAMILIALES', 'FRANCE TRAVAIL', 'POLE EMPLOI', 'PRIME ACTIVITE', 'MSA']],
+  ['Remboursements', 1, ['CPAM', 'AMELI', 'REMBOURSEMENT', 'REMB', 'SINISTRE', 'MUTUELLE', 'INDEMNITE', 'INDEMNITES']],
+  ['Crédits & prêts', 0, ['ECH PRET', 'ECHEANCE PRET', 'PRET IMMO', 'SOFINCO', 'CETELEM', 'CREDIPAR', 'COFIDIS', 'FRANFINANCE', 'ONEY', 'FLOA', 'YOUNITED', 'DIAC', 'PSA BANQUE', 'CGL', 'COMPAGNIE GENERALE DE LOCATION']],
+  ['Frais bancaires', 0, ['F COTIS', 'F FRAIS', 'F FORFAIT', 'F SAISIE', 'F RETRO', 'COTISATION CARTE', 'FRAIS TENUE', 'COMMISSION', 'COMMISSIONS', 'AGIOS', 'INTERETS DEBITEURS']],
+  ['Impôts & taxes', 0, ['DGFIP', 'DIRECTION GENERALE DES FINANCES', 'IMPOT', 'IMPOTS', 'TRESOR PUBLIC', 'TAXE', 'AMENDE', 'AMENDES', 'ANTAI']],
+  ['Assurance habitation', 0, ['ASSURANCE HABITATION', 'MULTIRISQUE HABITATION', 'MRH']],
+  ['Assurance auto', 0, ['DIRECT ASSURANCE', 'AVANSSUR', 'ASSURANCE AUTO', 'LEOCARE', 'OLIVIER ASSURANCE', 'EURO ASSURANCE', 'AMV']],
+  ['Mutuelle', -1, ['MUTUELLE', 'HARMONIE', 'MGEN', 'MALAKOFF', 'AG2R', 'SWISSLIFE']],
+  ['Assurances', 0, ['ASSURANCE', 'ASSURANCES', 'MAIF', 'MACIF', 'MAAF', 'MATMUT', 'GMF', 'AXA', 'ALLIANZ', 'GROUPAMA', 'GENERALI', 'AVIVA', 'ABEILLE', 'PREVOYANCE', 'PREV', 'KARAPASS']],
+  ['Loyer', -1, ['LOYER', 'FONCIA', 'CITYA', 'NEXITY', 'OFFICE HLM', 'HLM', 'ORPI', 'LAFORET', 'CENTURY 21']],
+  ['Énergie', 0, ['EDF', 'ENGIE', 'TOTALENERGIES ELECTRICITE', 'TOTAL DIRECT ENERGIE', 'DIRECT ENERGIE', 'PRIMAGAZ', 'ANTARGAZ', 'BUTAGAZ', 'VATTENFALL', 'ALTERNA', 'EKWATEUR', 'ILEK', 'MINT ENERGIE', 'OHM ENERGIE', 'PLENITUDE', 'GAZ DE BORDEAUX', 'SOWEE', 'ENERCOOP', 'FIOUL']],
+  ['Eau', 0, ['VEOLIA', 'SUEZ', 'SAUR', 'AGUR', 'EAU DE', 'EAUX DE']],
+  ['Bricolage & maison', 0, ['LEROY MERLIN', 'ADEO', 'CASTORAMA', 'BRICOMARCHE', 'BRICO', 'MR BRICOLAGE', 'WELDOM', 'IKEA', 'CONFORAMA', 'MAISONS DU MONDE', 'GIFI', 'ACTION', 'JARDILAND', 'GAMM VERT', 'POINT P']],
+  ['Entretien & lavage', 0, ['NORAUTO', 'FEU VERT', 'SPEEDY', 'MIDAS', 'POINT S', 'EUROMASTER', 'VULCO', 'GARAGE', 'CARROSSERIE', 'LAVAGE', 'ELEPHANT BLEU', 'CONTROLE TECHNIQUE', 'DEKRA', 'AUTOSUR', 'SECURITEST', 'NORISKO', 'OSCARO']],
+  ['Carburant', 0, ['TOTAL', 'TOTALENERGIES', 'TOTAL ACCESS', 'ESSO', 'SHELL', 'BP', 'AVIA', 'ENI', 'AGIP', 'DYNEFF', 'ELF', 'STATION', 'STATIO', 'CARBURANT', 'CARBURANTS', 'AS24', 'IZIVIA', 'IONITY', 'ELECTRA']],
+  ['Péage & parking', 0, ['AUTOROUTES', 'AUTOROUTE', 'ASF', 'APRR', 'SANEF', 'COFIROUTE', 'ATMB', 'ULYS', 'BIP GO', 'PEAGE', 'PARKING', 'INDIGO', 'EFFIA', 'SAEMES', 'ONEPARK', 'ZENPARK', 'PAYBYPHONE', 'FLOWBIRD', 'HORODATEUR']],
+  ['Auto-école', 0, ['AUTO ECOLE', 'AUTOECOLE', 'ORNIKAR', 'STYCH', 'EN VOITURE SIMONE', 'CODE ROUSSEAU']],
+  ['Salle de sport', 0, ['BASIC FIT', 'FITNESS PARK', 'KEEP COOL', 'L ORANGE BLEUE', 'NEONESS', 'GYMLIB']],
+  ['Internet & téléphone', 0, ['ORANGE', 'SOSH', 'SFR', 'RED BY SFR', 'BOUYGUES', 'B AND YOU', 'FREE MOBILE', 'FREE TELECOM', 'FREEBOX', 'LA POSTE MOBILE', 'PRIXTEL', 'NRJ MOBILE', 'SYMA', 'YOUPRICE', 'CORIOLIS']],
+  ['Streaming & médias', 0, ['NETFLIX', 'SPOTIFY', 'DEEZER', 'DISNEY', 'CANAL', 'AMAZON PRIME', 'PRIME VIDEO', 'AUDIBLE', 'APPLE MUSIC', 'YOUTUBE', 'TWITCH', 'CRUNCHYROLL', 'DAZN', 'BEIN', 'MOLOTOV', 'PARAMOUNT']],
+  ['Applis & logiciels', 0, ['GOOGLE PLAY', 'GOOGLE ONE', 'GOOGLE STORAGE', 'APPLE COM', 'ITUNES', 'ICLOUD', 'MICROSOFT', 'ADOBE', 'CHATGPT', 'OPENAI', 'ANTHROPIC', 'DROPBOX', 'NORTON', 'MCAFEE', 'CANVA', 'NOTION']],
+  ['Restaurants & fast-food', 0, ['RESTAURANT', 'RESTO', 'BRASSERIE', 'PIZZERIA', 'PIZZA', 'SUSHI', 'SUSHISHOP', 'KEBAB', 'TACOS', 'BURGER', 'BURGER KING', 'BK', 'MCDONALD', 'MCDONALDS', 'MC DONALD', 'MACDONALD', 'KFC', 'QUICK', 'SUBWAY', 'DOMINOS', 'DEL ARTE', 'BUFFALO GRILL', 'HIPPOPOTAMUS', 'COURTEPAILLE', 'AREAS', 'UBER EATS', 'DELIVEROO', 'JUST EAT', 'CREPERIE', 'TRAITEUR', 'POKE']],
+  ['Cafés, bars & snacks', 0, ['CAFE', 'BAR', 'PUB', 'TABAC', 'PMU', 'RELAIS H', 'RELAY', 'MAXICOFFEE', 'SELECTA', 'STARBUCKS', 'COLUMBUS', 'DISTRI', 'DISTRIBUTEUR', 'REL']],
+  ['Boulangerie & commerces', 0, ['BOULANGERIE', 'PATISSERIE', 'BOUCHERIE', 'CHARCUTERIE', 'PRIMEUR', 'FROMAGERIE', 'POISSONNERIE', 'PAIN', 'MARIE BLACHERE', 'FOURNIL', 'BRIOCHE DOREE', 'EPICERIE']],
+  ['Supermarché', 0, ['LECLERC', 'CARREFOUR', 'CARREFOURCONTACT', 'CRF', 'INTERMARCHE', 'ITM', 'LIDL', 'AUCHAN', 'SUPER U', 'HYPER U', 'MARCHE U', 'MAGASIN U', 'SYSTEME U', 'U EXPRESS', 'CASINO', 'GEANT', 'FRANPRIX', 'MONOPRIX', 'ALDI', 'NETTO', 'GRAND FRAIS', 'BIOCOOP', 'PICARD', 'SPAR', 'VIVAL', 'COCCINELLE', 'MAXI MARCHE', 'LEADER PRICE', 'NATURALIA', 'CORA']],
+  ['Train, bus & avion', 0, ['SNCF', 'TGV', 'OUIGO', 'TER', 'SNCF CONNECT', 'TRAINLINE', 'BLABLACAR', 'FLIXBUS', 'RATP', 'IDELIS', 'UBER', 'BOLT', 'TAXI', 'AIR FRANCE', 'EASYJET', 'RYANAIR', 'VOLOTEA', 'VUELING', 'TRANSAVIA']],
+  ['Sorties & événements', 0, ['CINEMA', 'CGR', 'PATHE', 'GAUMONT', 'MEGARAMA', 'UGC', 'KINEPOLIS', 'BOWLING', 'LASER GAME', 'ESCAPE GAME', 'CONCERT', 'FNAC SPECTACLES', 'TICKETMASTER', 'SEE TICKETS', 'BILLETREDUC', 'WEEZEVENT', 'Z EVENT', 'ZEVENT', 'MUSEE', 'THEATRE', 'DISCOTHEQUE']],
+  ['Sport', 0, ['DECATHLON', 'INTERSPORT', 'GO SPORT', 'SPORT 2000', 'PISCINE']],
+  ['Livres, films & jeux', 0, ['AMZ DIGITAL', 'KINDLE', 'FNAC', 'CULTURA', 'STEAM', 'PLAYSTATION', 'PSN', 'NINTENDO', 'XBOX', 'EPIC GAMES', 'MICROMANIA', 'INSTANT GAMING', 'LIBRAIRIE', 'GIBERT', 'KOBO']],
+  ['Voyages & vacances', 0, ['HOTEL', 'IBIS', 'CAMPANILE', 'B B HOTEL', 'KYRIAD', 'AIRBNB', 'BOOKING', 'ABRITEL', 'CAMPING', 'CENTER PARCS', 'EXPEDIA']],
+  ['Pharmacie', 0, ['PHARMACIE', 'PHARMA', 'PHIE', 'PARAPHARMACIE']],
+  ['Médecin & soins', 0, ['MEDECIN', 'DOCTEUR', 'LABO', 'LABORATOIRE', 'BIOLOGIE', 'KINE', 'KINESITHERAPEUTE', 'DENTISTE', 'DENTAIRE', 'ORTHODONTISTE', 'OPTIC', 'OPTIQUE', 'OPTICIEN', 'KRYS', 'AFFLELOU', 'ATOL', 'AUDIKA', 'HOPITAL', 'CLINIQUE', 'CHU', 'OSTEO', 'OSTEOPATHE', 'PSYCHOLOGUE', 'INFIRMIER', 'DOCTOLIB', 'RADIOLOGIE', 'IMAGERIE']],
+  ['Coiffeur & beauté', 0, ['COIFFEUR', 'COIFFURE', 'BARBIER', 'BARBER', 'PLANITY', 'INSTITUT', 'ESTHETIQUE', 'SEPHORA', 'NOCIBE', 'MARIONNAUD', 'YVES ROCHER', 'KIKO', 'ONGLERIE']],
+  ['High-tech & électroménager', 0, ['BOULANGER', 'DARTY', 'APPLE STORE', 'LDLC', 'MATERIEL NET', 'RUE DU COMMERCE', 'BACK MARKET', 'SAMSUNG', 'ELECTRO DEPOT']],
+  ['Vêtements', 0, ['ZARA', 'KIABI', 'CELIO', 'JULES', 'BRICE', 'PRIMARK', 'UNIQLO', 'BERSHKA', 'PULL BEAR', 'LA HALLE', 'GEMO', 'SHEIN', 'ZALANDO', 'VINTED', 'FOOT LOCKER', 'COURIR', 'NIKE', 'ADIDAS', 'JD SPORTS', 'SNIPES', 'ASOS']],
+  ['Cadeaux', 0, ['CADEAU', 'CADEAUX', 'FLEURISTE', 'INTERFLORA', 'BIJOUTERIE', 'HISTOIRE D OR', 'NATURE ET DECOUVERTES', 'KING JOUET', 'JOUE CLUB', 'LA GRANDE RECRE', 'SMYTHS']],
+  ['Achats en ligne', 0, ['AMAZON', 'AMAZON PAYMENTS', 'AMZN', 'AMZ', 'PAYPAL', 'CDISCOUNT', 'ALIEXPRESS', 'TEMU', 'EBAY', 'LEBONCOIN', 'RAKUTEN', 'VEEPEE', 'SHOWROOMPRIVE', 'ETSY']],
+  ['Dons', 0, ['DON', 'DONS', 'LIGUECONTRECANCER', 'LIGUE CONTRE LE CANCER', 'LNCC', 'CROIX ROUGE', 'RESTOS DU COEUR', 'SECOURS POPULAIRE', 'UNICEF', 'MEDECINS SANS FRONTIERES', 'WWF', 'TELETHON', 'HELLOASSO']],
+  ["Retraits d'espèces", 0, ['RETRAIT', 'DAB', 'GAB']],
+  ['Chèques', -1, ['CHEQUE', 'CHQ']],
+  ['Autres rentrées', 1, ['REMISE CHEQUE', 'REM CHQ', 'VERSEMENT ESPECES', 'DEPOT ESPECES', 'INTERETS']]
 ];
 
-// Renvoie le nom de catégorie suggéré, ou null.
+// Renvoie le nom de la sous-catégorie suggérée, ou null.
 function guessCategory(label, details, amount) {
-  const txt = ' ' + norm(label + ' ' + (details || '')).replace(/[^A-Z0-9. ]/g, ' ').replace(/\s+/g, ' ') + ' ';
-  for (const [name, words] of KEYWORDS) {
-    if (words.some((w) => txt.includes(w.length <= 4 && !w.startsWith(' ') && !w.endsWith(' ') ? ' ' + w + ' ' : w))) {
-      if (name === 'Épargne' || amount < 0) return name;
-    }
+  const txt = flat(label + ' ' + (details || ''));
+  const s = Math.sign(amount);
+  for (const [name, sign, words] of KEYWORDS) {
+    if (sign && sign !== s) continue;
+    if (words.some((w) => txt.includes(' ' + w + ' '))) return name;
   }
-  if (amount > 0) return 'Revenus';
-  return null;
+  if (flat(label).startsWith(' VIR ')) return s > 0 ? 'Virements reçus' : 'Virements envoyés';
+  return s > 0 ? 'Revenus' : null;
+}
+
+// Règles perso : d'abord le même commerçant exact, sinon le texte le plus précis contenu dans le libellé.
+function matchRule(rules, label, details, amount) {
+  const s = Math.sign(amount);
+  const ok = (r) => !r.sign || r.sign === s;
+  const k = merchantKey(label);
+  let hit = rules.find((r) => ok(r) && r.pattern === k);
+  if (hit) return hit.category_id;
+  const txt = flat(label + ' ' + (details || ''));
+  hit = rules.filter((r) => ok(r) && r.pattern && r.pattern.length >= 3 && txt.includes(' ' + r.pattern + ' '))
+    .sort((a, b) => b.pattern.length - a.pattern.length)[0];
+  return hit ? hit.category_id : null;
 }
 // ---- fin du bloc partagé ----
 
@@ -55,9 +107,18 @@ const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { flowType: 'implici
 
 const PALETTE = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
 const INCOME_COLOR = '#3DD56D', SAVINGS_COLOR = '#6AABF1', UNC_COLOR = '#6B7383';
-const DEFAULT_CATS = [
-  ['Logement', 'expense', 600], ['Courses', 'expense', 400], ['Carburant', 'expense', 150], ['Abonnements', 'expense', 60],
-  ['Loisirs', 'expense', 150], ['Santé', 'expense', 50], ['Divers', 'expense', 200], ['Revenus', 'income', 0], ['Épargne', 'savings', 0]
+// Catégories principales (avec leur couleur) et sous-catégories, sur le modèle de Bankin' / Linxo
+const TREE = [
+  ['Logement', 'expense', 600, ['Loyer', 'Compte commun', 'Énergie', 'Eau', 'Assurance habitation', 'Bricolage & maison']],
+  ['Alimentation', 'expense', 400, ['Supermarché', 'Boulangerie & commerces', 'Restaurants & fast-food', 'Cafés, bars & snacks']],
+  ['Transports', 'expense', 150, ['Carburant', 'Péage & parking', 'Entretien & lavage', 'Assurance auto', 'Train, bus & avion', 'Auto-école']],
+  ['Abonnements', 'expense', 60, ['Internet & téléphone', 'Streaming & médias', 'Applis & logiciels', 'Salle de sport']],
+  ['Loisirs', 'expense', 150, ['Sorties & événements', 'Sport', 'Livres, films & jeux', 'Voyages & vacances']],
+  ['Santé & soins', 'expense', 50, ['Pharmacie', 'Médecin & soins', 'Mutuelle', 'Coiffeur & beauté']],
+  ['Shopping', 'expense', 200, ['Achats en ligne', 'Vêtements', 'High-tech & électroménager', 'Cadeaux']],
+  ['Banque & divers', 'expense', 0, ['Crédits & prêts', 'Frais bancaires', 'Impôts & taxes', 'Assurances', "Retraits d'espèces", 'Chèques', 'Virements envoyés', 'Dons', 'Autres dépenses']],
+  ['Revenus', 'income', 0, ['Salaire', 'Remboursements', 'Virements reçus', 'Aides & allocations', 'Autres rentrées']],
+  ['Épargne', 'savings', 0, ['Livret & épargne', 'Entre mes comptes']]
 ];
 const TABS = ['accueil', 'operations', 'budget', 'evolution', 'comptes'];
 const TAB_LABELS = ['Accueil', 'Opérations', 'Budget', 'Évolution', 'Comptes'];
@@ -140,21 +201,47 @@ function index() {
   catById = {}; S.cats.forEach((c) => { catById[c.id] = c; });
   accById = {}; S.accounts.forEach((a) => { accById[a.id] = a; });
 }
-const expenseCats = () => S.cats.filter((c) => c.kind === 'expense');
+const mainOf = (c) => (c && c.parent_id && catById[c.parent_id]) || c;
+const kindOf = (c) => mainOf(c)?.kind;
+const byPos = (a, b) => (a.position || 0) - (b.position || 0);
+const mains = () => S.cats.filter((c) => !c.parent_id).sort(byPos);
+const expenseCats = () => mains().filter((c) => c.kind === 'expense');
+const subsOf = (id) => S.cats.filter((c) => c.parent_id === id).sort(byPos);
+const catLabel = (c) => (c && c.parent_id && catById[c.parent_id] ? catById[c.parent_id].name + ' · ' + c.name : c ? c.name : '');
 const inBudget = (t) => { const a = accById[t.account_id]; return !a || a.in_budget; };
 
 function monthStats(mk) {
-  const spent = {}; let out = 0, inc = 0, unc = 0;
+  const spent = {}, sub = {}; let out = 0, inc = 0, unc = 0;
   for (const t of S.txs) {
     if (t.booking_date.slice(0, 7) !== mk || !inBudget(t)) continue;
-    const c = catById[t.category_id];
-    if (c && c.kind === 'savings') continue;
+    const c = catById[t.category_id], m = mainOf(c);
+    if (m && m.kind === 'savings') continue;
     const a = Number(t.amount);
-    if (c && c.kind === 'expense') { spent[c.id] = (spent[c.id] || 0) - a; out -= a; }
-    else if (a < 0) { out -= a; unc -= a; }
+    if (m && m.kind === 'expense') {
+      spent[m.id] = (spent[m.id] || 0) - a; out -= a;
+      const k = c === m ? 'main:' + m.id : c.id;
+      sub[k] = (sub[k] || 0) - a;
+    } else if (a < 0) { out -= a; unc -= a; }
     else inc += a;
   }
-  return { spent, out: Math.max(0, out), inc, unc };
+  return { spent, sub, out: Math.max(0, out), inc, unc };
+}
+// moyenne mensuelle par catégorie principale, sur les mois complets connus (6 au plus)
+function averages() {
+  const now = new Date(), avg = {}; let n = 0;
+  for (let k = 1; k <= 6; k++) {
+    const ms = monthStats(monthKey(new Date(now.getFullYear(), now.getMonth() - k, 1)));
+    if (ms.out <= 0 && ms.inc <= 0) continue;
+    n++; Object.entries(ms.spent).forEach(([id, v]) => { avg[id] = (avg[id] || 0) + v; });
+  }
+  Object.keys(avg).forEach((id) => { avg[id] /= n; });
+  return { avg, n };
+}
+// lignes de détail par sous-catégorie pour une catégorie principale
+function subLines(ms, mainId, total) {
+  const rows = subsOf(mainId).map((c) => ({ name: c.name, v: ms.sub[c.id] || 0 }));
+  if (Math.abs(ms.sub['main:' + mainId] || 0) > 0.004) rows.push({ name: 'Sans précision', v: ms.sub['main:' + mainId] });
+  return rows.filter((r) => Math.abs(r.v) > 0.004).sort((a, b) => b.v - a.v).map((r) => `<div class="subl"><div class="row" style="gap:8px"><span>${esc(r.name)}</span><span style="font-weight:600;white-space:nowrap">${eur(r.v)}</span></div><span class="track" style="display:block;height:4px"><span class="fill" style="display:block;height:4px;background:var(--line2);width:${Math.max(0, Math.min(100, total > 0 ? r.v / total * 100 : 0))}%"></span></span></div>`).join('');
 }
 const budgetTotal = () => expenseCats().reduce((s, c) => s + Number(c.monthly_limit || 0), 0);
 const cacheKey = () => 'budget-v1-' + (S.user?.id || '');
@@ -186,23 +273,30 @@ async function loadAll() {
     sb.from('rules').select('*')
   ]);
   for (const x of [c, a, l, r]) if (x.error) throw x.error;
-  if (!c.data.length) {
-    let i = 0;
-    const rows = DEFAULT_CATS.map(([name, kind, limit], pos) => ({
-      user_id: S.user.id, name, kind, monthly_limit: limit, position: pos,
-      color: kind === 'income' ? INCOME_COLOR : kind === 'savings' ? SAVINGS_COLOR : PALETTE[i++]
-    }));
-    // si l'appli est ouverte à deux endroits en même temps, la base refuse les doublons
-    const ins = await sb.from('categories').upsert(rows, { onConflict: 'user_id,name', ignoreDuplicates: true });
-    if (ins.error) throw ins.error;
-    const again = await sb.from('categories').select('*').order('position');
-    if (again.error) throw again.error;
-    c.data = again.data;
-  }
+  if (!c.data.length) c.data = await createDefaults();
   S.cats = c.data; S.accounts = a.data.map((x) => ({ ...x, balance: x.balance === null ? null : Number(x.balance) }));
   S.links = l.data; S.rules = r.data;
   S.txs = await fetchTxs();
   index(); saveCache();
+}
+async function createDefaults() {
+  // si l'appli est ouverte à deux endroits en même temps, la base refuse les doublons
+  const colorOf = (kind, i) => (kind === 'income' ? INCOME_COLOR : kind === 'savings' ? SAVINGS_COLOR : PALETTE[i]);
+  const top = TREE.map(([name, kind, limit], i) => ({ user_id: S.user.id, name, kind, monthly_limit: limit, position: i, color: colorOf(kind, i) }));
+  let r = await sb.from('categories').upsert(top, { onConflict: 'user_id,name', ignoreDuplicates: true });
+  if (r.error) throw r.error;
+  r = await sb.from('categories').select('*');
+  if (r.error) throw r.error;
+  const id = {}; r.data.forEach((x) => { if (!x.parent_id) id[x.name] = x; });
+  const subs = [];
+  TREE.forEach(([name, kind, , list]) => list.forEach((n, j) => {
+    const m = id[name]; if (m) subs.push({ user_id: S.user.id, name: n, kind, monthly_limit: 0, position: j, color: m.color, parent_id: m.id });
+  }));
+  r = await sb.from('categories').upsert(subs, { onConflict: 'user_id,name', ignoreDuplicates: true });
+  if (r.error) throw r.error;
+  r = await sb.from('categories').select('*').order('position');
+  if (r.error) throw r.error;
+  return r.data;
 }
 const lastLinks = () => {
   const seen = {}; const out = [];
@@ -347,7 +441,7 @@ function renderAccueil(el, an) {
         style="stroke-dashoffset:${-acc};${st(an, 'stroke-dasharray', `${l} ${C}`, `0 ${C}`)}" ${da(an, 'stroke-dasharray', `${l} ${C}`)}/>`;
       acc += full; return s;
     }).join('');
-    S._parts = parts; S._tot = tot;
+    S._parts = parts; S._tot = tot; S._ms = ms;
     html += `<div class="card">
       <div><h2>Où part ton argent</h2><p class="sub" style="margin-top:4px">Ce mois-ci. Touche une catégorie pour la voir en détail.</p></div>
       <div style="position:relative;width:176px;height:176px;align-self:center">
@@ -355,6 +449,7 @@ function renderAccueil(el, an) {
         <div id="dcenter" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0 34px"></div>
       </div>
       <div class="legend">${parts.map((p) => `<button class="lg" data-act="donut" data-id="${p.id}"><span class="dot" style="width:10px;height:10px;background:${p.color}"></span><span style="display:flex;flex-direction:column;min-width:0"><span class="n">${esc(p.name)}</span><span class="v">${eur(p.v)}</span></span></button>`).join('')}</div>
+      <div id="dsubs" class="dsubs"></div>
     </div>`;
   } else if (hasBank) {
     S._parts = null;
@@ -385,14 +480,21 @@ function updateDonut() {
     s.setAttribute('stroke-width', S.sel === s.dataset.seg ? 24 : 18);
   });
   document.querySelectorAll('.lg').forEach((b) => b.classList.toggle('on', b.dataset.id === S.sel));
+  const d = $('#dsubs');
+  if (d) {
+    const lines = p && p.id !== 'unc' ? subLines(S._ms, p.id, p.v) : '';
+    d.innerHTML = p ? (p.id === 'unc' ? `<button class="alert" data-act="go-unc">${icon(I.info, 18, 'style="color:var(--warn);flex-shrink:0"')}<span>Ces dépenses n\u2019ont pas encore de catégorie. Touche pour les ranger.</span></button>`
+      : `<p class="sub" style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.05em">Détail ${esc(p.name)}</p>${lines}`) : '';
+    d.classList.toggle('open', !!p);
+  }
 }
 
 // ---------- Opérations ----------
 function opRow(t) {
-  const c = catById[t.category_id];
-  const inc = t.amount > 0 && (!c || c.kind === 'income');
-  const dot = c ? c.color : inc ? INCOME_COLOR : UNC_COLOR;
-  const sub = c ? esc(c.name) : inc ? 'Revenus' : '<span style="color:var(--warn)">À classer · touche pour choisir</span>';
+  const c = catById[t.category_id], m = mainOf(c);
+  const inc = t.amount > 0 && (!c || kindOf(c) === 'income');
+  const dot = m ? m.color : inc ? INCOME_COLOR : UNC_COLOR;
+  const sub = c ? esc(catLabel(c)) : inc ? 'Revenus' : '<span style="color:var(--warn)">À classer · touche pour choisir</span>';
   return `<button class="op" data-act="op" data-id="${t.id}">
     <span class="ic"><span class="dot" style="background:${dot}"></span></span>
     <span class="mid"><span class="lb">${esc(prettyLabel(t.label))}${t.status === 'PDNG' ? '<span class="tag">en attente</span>' : ''}</span><span class="ct">${sub}</span></span>
@@ -413,7 +515,7 @@ function renderOpsList() {
   const q = norm(S.q.trim());
   const list = S.txs.filter((t) =>
     (S.chip === 'tout' || (S.chip === 'depenses' && t.amount < 0) || (S.chip === 'revenus' && t.amount > 0) || (S.chip === 'aclasser' && isUnc(t))) &&
-    (!q || norm(t.label + ' ' + t.details + ' ' + (catById[t.category_id]?.name || '')).includes(q)));
+    (!q || norm(t.label + ' ' + t.details + ' ' + catLabel(catById[t.category_id])).includes(q)));
   if (!list.length) {
     box.innerHTML = `<p class="empty">${S.txs.length ? (S.chip === 'aclasser' ? 'Tout est rangé, bravo.' : 'Aucune opération ne correspond.') : 'Aucune opération pour l’instant. Connecte ta banque dans l’onglet Comptes.'}</p>`;
     return;
@@ -444,13 +546,16 @@ function openCatSheet(id) {
   const t = S.txs.find((x) => x.id === id); if (!t) return;
   S.sheetTx = id;
   const key = merchantKey(t.label);
-  const cats = S.cats.filter((c) => (t.amount < 0 ? c.kind !== 'income' : true));
+  const groups = mains().filter((m) => (t.amount < 0 ? m.kind !== 'income' : true))
+    .sort((a, b) => (t.amount > 0 ? (b.kind === 'income') - (a.kind === 'income') : 0) || byPos(a, b));
   openSheet(`<span class="handle"></span>
     <div><h2 style="font-size:18px;font-weight:700">Dans quelle catégorie ?</h2>
     <p class="sub" style="margin-top:4px">« ${esc(prettyLabel(t.label))} » · ${signed(t.amount)} · ${parseDay(t.booking_date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}</p>
     ${t.details && t.details !== t.label ? `<p class="sub" style="margin-top:4px;font-size:12px">${esc(t.details)}</p>` : ''}</div>
-    <div class="catgrid">${cats.map((c) => `<button class="catbtn ${t.category_id === c.id ? 'on' : ''}" data-act="setcat" data-id="${c.id}"><span class="dot" style="background:${c.color}"></span>${esc(c.name)}</button>`).join('')}</div>
-    ${key ? `<label class="check"><input type="checkbox" id="always" ${S.always ? 'checked' : ''}>Ranger aussi les prochaines opérations « ${esc(key.toLowerCase())} » ici</label>` : ''}
+    ${key ? `<label class="check"><input type="checkbox" id="always" ${S.always ? 'checked' : ''}>Ranger aussi les prochaines opérations « ${esc(key.toLowerCase())} » au même endroit</label>` : ''}
+    <div>${groups.map((m) => `<div class="cgroup">
+      <button class="cmain ${t.category_id === m.id ? 'on' : ''}" data-act="setcat" data-id="${m.id}"><span class="dot" style="background:${m.color}"></span>${esc(m.name)}</button>
+      <div class="csubs">${subsOf(m.id).map((c) => `<button class="csub ${t.category_id === c.id ? 'on' : ''}" data-act="setcat" data-id="${c.id}">${esc(c.name)}</button>`).join('')}</div></div>`).join('')}</div>
     ${catById[t.category_id] ? `<button class="btn ghost" data-act="setcat" data-id="">Remettre « à classer »</button>` : ''}`);
 }
 async function setCat(catId) {
@@ -464,13 +569,15 @@ async function setCat(catId) {
   }
   ids.forEach((i) => { const x = S.txs.find((y) => y.id === i); if (x) x.category_id = cid; });
   closeSheet(); renderAll();
-  if (ids.length > 1) toast(ids.length + ' opérations rangées dans « ' + catById[cid].name + ' »');
+  if (ids.length > 1) toast(ids.length + ' opérations rangées dans « ' + catLabel(catById[cid]) + ' »');
   try {
     const u = await sb.from('transactions').update({ category_id: cid }).in('id', ids);
     if (u.error) throw u.error;
     if (always && key && cid) {
-      const r = await sb.from('rules').upsert({ pattern: key, category_id: cid }, { onConflict: 'user_id,pattern' });
+      const sign = kindOf(catById[cid]) === 'expense' ? 0 : Math.sign(t.amount);
+      const r = await sb.from('rules').upsert({ pattern: key, category_id: cid, sign }, { onConflict: 'user_id,pattern,sign' });
       if (r.error) throw r.error;
+      S.rules = S.rules.filter((x) => !(x.pattern === key && (x.sign || 0) === sign)).concat([{ pattern: key, category_id: cid, sign }]);
     }
     saveCache();
   } catch (e) { toast('Pas enregistré : ' + e.message, 5000); }
@@ -482,6 +589,7 @@ function renderBudget(el, an) {
   const mk = monthKey(base), cur = S.budgetOff === 0;
   const ms = monthStats(mk), budget = budgetTotal(), left = budget - ms.out;
   const used = budget ? Math.min(100, ms.out / budget * 100) : 0;
+  const { avg, n: nAvg } = averages();
   const rows = expenseCats().map((c, i) => {
     const s = ms.spent[c.id] || 0, l = Number(c.monthly_limit || 0), over = l > 0 && s > l + 0.004, open = S.open === c.id;
     const w = l > 0 ? Math.min(100, s / l * 100) : (s > 0 ? 100 : 0);
@@ -492,8 +600,11 @@ function renderBudget(el, an) {
         <span class="track" style="display:block;width:100%"><span class="fill" style="display:block;background:${c.color};transition-delay:${i * 60}ms;${st(an, 'width', w + '%', '0%')}" ${da(an, 'width', w + '%')}></span></span>
         ${over ? `<span class="over">${icon(I.warn, 14)}Dépassé de ${eur(s - l)}</span>` : `<span class="sub" style="font-size:12px">${l ? (cur ? 'Encore ' + eur(l - s) + ' possibles' : eur(l - s) + ' non dépensés') : 'Pas de limite : touche pour en mettre une'}</span>`}
       </button>
-      <div class="exp ${open ? 'open' : ''}"><div class="row" style="padding:0 0 14px"><span class="sub">Budget par mois</span>
-        <div style="display:flex;align-items:center;gap:10px"><button class="step" data-act="minus" data-id="${c.id}" aria-label="Baisser de 10 €">−</button><span style="min-width:72px;text-align:center;font-weight:600">${eur(l)}</span><button class="step" data-act="plus" data-id="${c.id}" aria-label="Augmenter de 10 €">+</button></div></div></div>
+      <div class="exp ${open ? 'open' : ''}"><div style="padding:0 0 14px;display:flex;flex-direction:column;gap:10px">
+        ${subLines(ms, c.id, s)}
+        ${nAvg ? `<p class="sub" style="font-size:12px">En moyenne, tu dépenses ${eur(avg[c.id] || 0)} par mois ici (sur ${nAvg} mois).</p>` : ''}
+        <div class="row"><span class="sub">Budget par mois</span>
+        <div style="display:flex;align-items:center;gap:10px"><button class="step" data-act="minus" data-id="${c.id}" aria-label="Baisser de 10 €">−</button><span style="min-width:72px;text-align:center;font-weight:600">${eur(l)}</span><button class="step" data-act="plus" data-id="${c.id}" aria-label="Augmenter de 10 €">+</button></div></div></div></div>
     </div>`;
   }).join('');
   const unc = S.txs.filter((t) => isUnc(t) && t.booking_date.slice(0, 7) === mk && inBudget(t));
@@ -654,29 +765,46 @@ function filterBanks() {
 }
 function openCatsSheet() {
   const ex = expenseCats();
-  openSheet(`<span class="handle"></span><div><h2 style="font-size:18px;font-weight:700">Mes catégories</h2><p class="sub" style="margin-top:4px">Renomme, ajoute ou supprime. Les montants se règlent dans l’onglet Budget.</p></div>
-    <div style="display:flex;flex-direction:column;gap:8px">${ex.map((c) => `<div class="catedit"><span class="dot" style="background:${c.color}"></span><input data-catname="${c.id}" value="${esc(c.name)}" aria-label="Nom de la catégorie" maxlength="24"><button data-act="cat-del" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}">${icon(I.trash, 18)}</button></div>`).join('')}</div>
-    ${ex.length < PALETTE.length ? `<button class="btn dash" data-act="cat-add">+ Ajouter une catégorie</button>` : '<p class="sub">8 catégories au maximum, pour que les couleurs restent bien distinctes.</p>'}
-    <p class="sub" style="font-size:12px">« Revenus » et « Épargne » sont fixes : l’épargne n’est jamais comptée comme une dépense.</p>`);
+  openSheet(`<span class="handle"></span><div><h2 style="font-size:18px;font-weight:700">Mes catégories</h2><p class="sub" style="margin-top:4px">Renomme, ajoute ou supprime. Touche une sous-catégorie pour la renommer. Les montants se règlent dans l’onglet Budget.</p></div>
+    <div style="display:flex;flex-direction:column">${mains().map((c) => `<div class="cgroup">
+      <div class="catedit"><span class="dot" style="background:${c.color}"></span><input data-catname="${c.id}" value="${esc(c.name)}" aria-label="Nom de la catégorie" maxlength="24">${c.kind === 'expense' ? `<button data-act="cat-del" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}">${icon(I.trash, 18)}</button>` : ''}</div>
+      <div class="csubs">${subsOf(c.id).map((x) => `<span class="schip"><button data-act="sub-ren" data-id="${x.id}">${esc(x.name)}</button><button data-act="cat-del" data-id="${x.id}" aria-label="Supprimer ${esc(x.name)}">×</button></span>`).join('')}<button class="csub" data-act="sub-add" data-id="${c.id}">+ Ajouter</button></div></div>`).join('')}</div>
+    ${ex.length < PALETTE.length ? `<button class="btn dash" data-act="cat-add">+ Ajouter une catégorie principale</button>` : '<p class="sub">8 catégories principales au maximum, pour que les couleurs restent bien distinctes. Ajoute plutôt des sous-catégories.</p>'}
+    <p class="sub" style="font-size:12px">« Revenus » et « Épargne » sont fixes : l’épargne et les virements entre tes comptes ne sont jamais comptés comme des dépenses.</p>`);
+}
+async function addSub(mainId) {
+  const m = catById[mainId]; if (!m) return;
+  const name = (prompt('Nom de la sous-catégorie (dans « ' + m.name + ' ») :') || '').trim().slice(0, 30);
+  if (!name) return;
+  if (S.cats.some((x) => norm(x.name) === norm(name))) return toast('Une catégorie porte déjà ce nom.');
+  const r = await sb.from('categories').insert({ name, kind: m.kind, color: m.color, monthly_limit: 0, position: subsOf(mainId).length, parent_id: mainId }).select().single();
+  if (r.error) return toast('Impossible : ' + r.error.message);
+  S.cats.push(r.data); index(); renderAll(); openCatsSheet();
+}
+function renSub(id) {
+  const c = catById[id]; if (!c) return;
+  const name = (prompt('Nouveau nom :', c.name) || '').trim().slice(0, 30);
+  if (name) renameCat(id, name).then(() => openCatsSheet());
 }
 async function addCat() {
   const used = new Set(expenseCats().map((c) => c.color));
   const color = PALETTE.find((p) => !used.has(p)) || PALETTE[0];
   let name = 'Nouvelle catégorie', n = 2;
   while (S.cats.some((c) => c.name === name)) name = 'Nouvelle catégorie ' + n++;
-  const r = await sb.from('categories').insert({ name, kind: 'expense', color, monthly_limit: 0, position: S.cats.length }).select().single();
+  const r = await sb.from('categories').insert({ name, kind: 'expense', color, monthly_limit: 0, position: expenseCats().length }).select().single();
   if (r.error) return toast('Impossible : ' + r.error.message);
   S.cats.push(r.data); index(); renderAll(); openCatsSheet();
   setTimeout(() => { const i = document.querySelector(`[data-catname="${r.data.id}"]`); i?.focus(); i?.select(); }, 450);
 }
 async function delCat(id) {
   const c = catById[id]; if (!c) return;
-  if (!confirm(`Supprimer « ${c.name} » ? Ses opérations repasseront « à classer ».`)) return;
+  const kids = subsOf(id).map((x) => x.id), gone = new Set([id, ...kids]);
+  if (!confirm(`Supprimer « ${c.name} »${kids.length ? ' et ses sous-catégories' : ''} ? Ses opérations repasseront « à classer ».`)) return;
   const r = await sb.from('categories').delete().eq('id', id);
   if (r.error) return toast('Impossible : ' + r.error.message);
-  S.cats = S.cats.filter((x) => x.id !== id);
-  S.txs.forEach((t) => { if (t.category_id === id) t.category_id = null; });
-  S.rules = S.rules.filter((x) => x.category_id !== id);
+  S.cats = S.cats.filter((x) => !gone.has(x.id));
+  S.txs.forEach((t) => { if (gone.has(t.category_id)) t.category_id = null; });
+  S.rules = S.rules.filter((x) => !gone.has(x.category_id));
   index(); saveCache(); renderAll(); openCatsSheet();
 }
 async function renameCat(id, name) {
@@ -690,7 +818,7 @@ async function renameCat(id, name) {
 function exportCsv() {
   const accName = (id) => accById[id]?.name || '';
   const lines = [['Date', 'Libellé', 'Détail', 'Montant', 'Catégorie', 'Compte'].join(';')];
-  S.txs.forEach((t) => lines.push([t.booking_date, prettyLabel(t.label), t.details, String(t.amount).replace('.', ','), catById[t.category_id]?.name || 'À classer', accName(t.account_id)]
+  S.txs.forEach((t) => lines.push([t.booking_date, prettyLabel(t.label), t.details, String(t.amount).replace('.', ','), catLabel(catById[t.category_id]) || 'À classer', accName(t.account_id)]
     .map((v) => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(';')));
   const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'operations-' + isoLocal(new Date()) + '.csv';
@@ -738,6 +866,8 @@ const ACT = {
   cats: openCatsSheet,
   'cat-add': addCat,
   'cat-del': (b) => delCat(b.dataset.id),
+  'sub-add': (b) => addSub(b.dataset.id),
+  'sub-ren': (b) => renSub(b.dataset.id),
   export: exportCsv,
   logout: async () => {
     if (!confirm('Te déconnecter de l’appli sur cet appareil ?')) return;
