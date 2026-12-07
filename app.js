@@ -188,13 +188,16 @@ async function loadAll() {
   for (const x of [c, a, l, r]) if (x.error) throw x.error;
   if (!c.data.length) {
     let i = 0;
-    const rows = DEFAULT_CATS.map(([name, kind, limit]) => ({
-      name, kind, monthly_limit: limit, position: i,
+    const rows = DEFAULT_CATS.map(([name, kind, limit], pos) => ({
+      user_id: S.user.id, name, kind, monthly_limit: limit, position: pos,
       color: kind === 'income' ? INCOME_COLOR : kind === 'savings' ? SAVINGS_COLOR : PALETTE[i++]
     }));
-    const ins = await sb.from('categories').insert(rows).select();
+    // si l'appli est ouverte à deux endroits en même temps, la base refuse les doublons
+    const ins = await sb.from('categories').upsert(rows, { onConflict: 'user_id,name', ignoreDuplicates: true });
     if (ins.error) throw ins.error;
-    c.data = ins.data.sort((x, y) => x.position - y.position);
+    const again = await sb.from('categories').select('*').order('position');
+    if (again.error) throw again.error;
+    c.data = again.data;
   }
   S.cats = c.data; S.accounts = a.data.map((x) => ({ ...x, balance: x.balance === null ? null : Number(x.balance) }));
   S.links = l.data; S.rules = r.data;
@@ -659,7 +662,9 @@ function openCatsSheet() {
 async function addCat() {
   const used = new Set(expenseCats().map((c) => c.color));
   const color = PALETTE.find((p) => !used.has(p)) || PALETTE[0];
-  const r = await sb.from('categories').insert({ name: 'Nouvelle catégorie', kind: 'expense', color, monthly_limit: 0, position: S.cats.length }).select().single();
+  let name = 'Nouvelle catégorie', n = 2;
+  while (S.cats.some((c) => c.name === name)) name = 'Nouvelle catégorie ' + n++;
+  const r = await sb.from('categories').insert({ name, kind: 'expense', color, monthly_limit: 0, position: S.cats.length }).select().single();
   if (r.error) return toast('Impossible : ' + r.error.message);
   S.cats.push(r.data); index(); renderAll(); openCatsSheet();
   setTimeout(() => { const i = document.querySelector(`[data-catname="${r.data.id}"]`); i?.focus(); i?.select(); }, 450);
@@ -677,6 +682,7 @@ async function delCat(id) {
 async function renameCat(id, name) {
   name = name.trim(); const c = catById[id];
   if (!c || !name || name === c.name) return;
+  if (S.cats.some((x) => x.id !== id && norm(x.name) === norm(name))) { toast('Une catégorie porte déjà ce nom.'); openCatsSheet(); return; }
   c.name = name; renderAll(); saveCache();
   const r = await sb.from('categories').update({ name }).eq('id', id);
   if (r.error) toast('Pas enregistré : ' + r.error.message);
